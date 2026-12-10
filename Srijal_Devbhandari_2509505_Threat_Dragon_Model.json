@@ -1,0 +1,114 @@
+import json, uuid, re
+from collections import defaultdict
+
+SRC = "/mnt/user-data/uploads/membership_threat_model.json"
+REPORT = "/mnt/user-data/uploads/membership_threat_report.md"
+OUT = "/mnt/user-data/outputs/Srijal_Devbhandari_2509505_Threat_Dragon_Model.json"
+OWNER = "Srijal Devbhandari (2509505)"
+VER = "2.4.0"
+uid = lambda: str(uuid.uuid4())
+W, H = 160, 80
+
+m = json.load(open(SRC, encoding="utf-8"))
+comps = {c["id"]: c for c in m["components"]}
+
+XY = {"CUSTOMER": (60, 60), "POS": (360, 60),
+      "CASHIER": (60, 260), "MANAGER": (360, 260),
+      "LOYALTY": (60, 540), "TIER": (270, 540), "VATGEN": (480, 540), "POSDB": (690, 540),
+      "LEDGER": (270, 740), "ANALYTICS": (480, 740),
+      "IRD": (1000, 540)}
+SHAPE = {"Actor": ("actor", "tm.Actor"), "External": ("actor", "tm.Actor"),
+         "Process": ("process", "tm.Process"), "DataStore": ("store", "tm.Store")}
+TYPE_MAP = {"Spoofing": "Spoofing", "Tampering": "Tampering", "Repudiation": "Repudiation",
+            "Information Disclosure": "Information disclosure",
+            "Denial of Service": "Denial of service",
+            "Elevation of Privilege": "Elevation of privilege"}
+ATTACH = {"TM-001": "F1", "TM-002": "F2", "TM-003": "F2", "TM-004": "F12",
+          "TM-005": "F11", "TM-006": "F3", "TM-007": "F13", "TM-008": "F9"}
+
+threats = defaultdict(list)
+for n, f in enumerate(m["findings"], 1):
+    kind = f["stride"].split("/")[0].strip().split(" - ")[-1].strip()
+    sc = ", ".join(f"{k}={v}" for k, v in f["dread_scores"].items())
+    threats[ATTACH[f["id"]]].append({
+        "id": uid(), "title": f["title"], "status": "Open",
+        "severity": f["severity"].capitalize(), "type": TYPE_MAP[kind],
+        "description": f"[STRIDE: {f['stride']}] {f['scenario']} Impact: {f['impact']} "
+                       f"Vector: {f['vector']}. DREAD {f['dread_total']}/15 ({sc}).",
+        "mitigation": f["mitigation"], "modelType": "STRIDE",
+        "new": False, "number": n, "score": ""})
+
+cid = {k: uid() for k in comps}
+cells = []
+
+groups = defaultdict(list)
+for k, c in comps.items():
+    groups[c["trust_boundary"]].append(k)
+boxes = []
+for name, keys in groups.items():
+    xs = [XY[k][0] for k in keys]; ys = [XY[k][1] for k in keys]
+    x0, y0 = min(xs) - 30, min(ys) - 45
+    boxes.append((name, x0, y0, max(xs) + W + 30 - x0, max(ys) + H + 30 - y0))
+boxes.append(("TB-5: AI Agent Ingestion (out of scope)", 1000, 740, 260, 130))
+boxes.sort(key=lambda b: b[0])
+for name, x, y, w, h in boxes:
+    cells.append({"shape": "trust-boundary-box", "id": uid(), "zIndex": 0, "visible": True,
+                  "position": {"x": x, "y": y}, "size": {"width": w, "height": h},
+                  "attrs": {"headerText": {"text": name}},
+                  "data": {"type": "tm.BoundaryBox", "name": name, "description": "",
+                           "isTrustBoundary": True, "hasOpenThreats": False}})
+
+for k, c in comps.items():
+    shape, ttype = SHAPE[c["kind"]]
+    x, y = XY[k]
+    cells.append({"shape": shape, "id": cid[k], "zIndex": 1, "visible": True,
+                  "position": {"x": x, "y": y}, "size": {"width": W, "height": H},
+                  "attrs": {"text": {"text": c["name"]},
+                            "body": {"stroke": "#333333", "strokeWidth": 1.5, "strokeDasharray": None}},
+                  "data": {"type": ttype, "name": c["name"], "description": "",
+                           "outOfScope": False, "reasonOutOfScope": "",
+                           "hasOpenThreats": False, "isTrustBoundary": False, "threats": []}})
+
+for f in m["flows"]:
+    label = f"{f['id']}: {f['protocol']} - {f['description']}"
+    t = threats.get(f["id"], [])
+    bad = not f["encrypted"]
+    cells.append({"shape": "flow", "id": uid(), "zIndex": 10, "connector": "smooth",
+                  "source": {"cell": cid[f["source"]]}, "target": {"cell": cid[f["target"]]},
+                  "labels": [label], "vertices": [],
+                  "attrs": {"line": {"stroke": "#dc2626" if bad else "#333333",
+                                     "targetMarker": {"name": "block"},
+                                     "sourceMarker": {"name": ""}, "strokeDasharray": None}},
+                  "data": {"type": "tm.Flow", "name": label, "description": f["description"],
+                           "outOfScope": False, "reasonOutOfScope": "",
+                           "hasOpenThreats": bool(t), "isBidirectional": False,
+                           "isEncrypted": f["encrypted"], "isPublicNetwork": False,
+                           "protocol": f["protocol"], "threats": t}})
+
+# mark elements with open threats
+for c in cells:
+    if c["data"].get("threats"):
+        c["data"]["hasOpenThreats"] = True
+
+refl = re.search(r"## Cross-Framework Reflection\n(.+)", open(REPORT, encoding="utf-8").read(), re.S).group(1).strip()
+desc = ("Client Loyalty registry (phone/app lookup at POS), dynamic discount tiers, purchase-history analytics "
+        "and IRD-compliant VAT invoice generation for a multi-branch retail chain. Framework: STRIDE with DREAD "
+        "1-3 scoring. Boundaries: TB-1, TB-2, TB-4 in scope; TB-3 for IRD submission; TB-5 drawn for context.\n\n"
+        "Cross-Framework Reflection: " + refl)
+
+model = {"version": VER,
+         "summary": {"title": "Client Membership & VAT Invoicing - Multi-Branch Retail",
+                     "owner": OWNER, "description": desc, "id": 0},
+         "detail": {"contributors": [{"name": OWNER}],
+                    "diagrams": [{"id": 0, "title": "Membership & VAT DFD (STRIDE)", "diagramType": "STRIDE",
+                                  "placeholder": "New STRIDE diagram description",
+                                  "thumbnail": "./public/content/images/thumbnail.stride.jpg",
+                                  "version": VER, "cells": cells}],
+                    "diagramTop": 1, "reviewer": "", "threatTop": len(m["findings"]) + 1}}
+json.dump(model, open(OUT, "w", encoding="utf-8"), indent=2)
+
+d = json.load(open(OUT))
+cs = d["detail"]["diagrams"][0]["cells"]
+from collections import Counter
+print(Counter(c["shape"] for c in cs))
+print("threats:", sum(len(c["data"]["threats"]) for c in cs if "threats" in c["data"]))
